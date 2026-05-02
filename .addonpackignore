@@ -1,0 +1,9 @@
+# folders
+.git
+.vscode
+Admin
+
+# files
+*.md
+*.addonpackignore
+*.svg

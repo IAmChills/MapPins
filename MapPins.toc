@@ -1,0 +1,17 @@
+## Interface: 11508, 20505
+## Title: Map Pins
+## Author: Chills
+## Version: 1.0.0
+## Notes: Add pins to your map
+## SavedVariables: MapPinsDB
+## IconTexture: Interface\AddOns\MapPins\icons\green.png
+## X-Category: Map
+## Category: Map
+
+libs\HereBeDragons\LibStub\LibStub.lua
+libs\HereBeDragons\CallbackHandler-1.0\CallbackHandler-1.0.lua
+libs\HereBeDragons\HereBeDragons-2.0.lua
+libs\HereBeDragons\HereBeDragons-Pins-2.0.lua
+libs\HereBeDragons\HereBeDragons-Migrate.lua
+
+MapPins.lua
