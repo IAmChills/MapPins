@@ -1,7 +1,7 @@
-## Interface: 11508, 20505
+﻿## Interface: 11508, 20505
 ## Title: Map Pins
 ## Author: Chills
-## Version: 1.0.0
+## Version: 1.0.1
 ## Notes: Add pins to your map
 ## SavedVariables: MapPinsDB
 ## IconTexture: Interface\AddOns\MapPins\icons\green.png
