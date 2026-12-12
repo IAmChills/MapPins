@@ -1,4 +1,4 @@
-﻿## Interface: 11508, 20505
+﻿## Interface: 11508, 20505, 16001
 ## Title: Map Pins
 ## Author: Chills
 ## Version: 1.0.0

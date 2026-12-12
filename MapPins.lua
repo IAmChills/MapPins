@@ -1,4 +1,5 @@
 local AddonName, MapPins = ...
+_G[AddonName] = MapPins
 
 local HBD = LibStub("HereBeDragons-2.0")
 local HBDPins = LibStub("HereBeDragons-Pins-2.0")
@@ -11,11 +12,12 @@ local CONTEXT_MENU_WIDTH = 140
 local CONTEXT_MENU_INSET = 6
 local CONTEXT_MENU_ROW_HEIGHT = 18
 local CONTEXT_MENU_ICON_SIZE = 14
-local CONTEXT_MENU_NOTE_HEIGHT = 18
+local CONTEXT_MENU_NOTE_HEIGHT = 40
 local CONTEXT_MENU_SEPARATOR_HEIGHT = 8
 local CONTEXT_MENU_CURSOR_OFFSET_X = 8
 local CONTEXT_MENU_CURSOR_OFFSET_Y = -8
 local PIN_TOOLTIP_CURSOR_OFFSET_Y = 10
+local PIN_CLICK_REMOVE_THRESHOLD = 0.02
 local CONTEXT_SUBMENU_INSET = 6
 local CONTEXT_SUBMENU_ICON_SIZE = 18
 local CONTEXT_SUBMENU_ICON_SPACING = 4
@@ -23,6 +25,9 @@ local CONTEXT_SUBMENU_COLUMNS = 6
 local MINIMAP_SHOW_IN_PARENT_ZONE = true
 local MINIMAP_FLOAT_ON_EDGE = true
 local DEFAULT_PIN_ICON = "green"
+local MAP_PIN_SHARE_HINT = "<Shift click to share pin in chat>"
+local MAP_PIN_REMOVE_HINT = "<Ctrl click to remove pin>"
+local MAP_PIN_CUSTOMIZE_HINT = "<Right click to customize>"
 local ICON_DEFINITIONS = {
 	{ key = "green", text = "Green", basic = true },
 	{ key = "yellow", text = "Yellow", basic = true },
@@ -55,6 +60,8 @@ local AZEROTH_MAP_ID = 947
 local worldPinFramesByID = {}
 local minimapPinFramesByID = {}
 local menuOwnerPinID
+local suppressNativeWaypointConversion
+local clearNativeWaypointToken = 0
 local BASIC_PIN_CONTEXT_MENU_ITEMS = {}
 local ADDITIONAL_PIN_CONTEXT_MENU_ITEMS = {}
 local PIN_CONTEXT_MENU_ITEMS = {
@@ -75,6 +82,12 @@ local PIN_CONTEXT_MENU_ITEMS = {
 	},
 	{
 		isSeparator = true,
+	},
+	{
+		text = "Share pin",
+		func = function(pinID)
+			addon:SharePin(pinID)
+		end,
 	},
 	{
 		text = "Remove pin",
@@ -493,9 +506,12 @@ local function CreatePinContextMenu()
 			noteInput:SetPoint("TOPLEFT", menuFrame, "TOPLEFT", CONTEXT_MENU_INSET, currentY)
 			noteInput:SetSize(CONTEXT_MENU_WIDTH - (CONTEXT_MENU_INSET * 2), CONTEXT_MENU_NOTE_HEIGHT)
 			noteInput:SetAutoFocus(false)
+			noteInput:SetMultiLine(true)
 			noteInput:SetFontObject(GameFontHighlightSmall)
-			noteInput:SetTextInsets(4, 4, 0, 0)
-			noteInput:SetMaxLetters(120)
+			noteInput:SetJustifyH("LEFT")
+			noteInput:SetJustifyV("TOP")
+			noteInput:SetTextInsets(4, 4, 4, 4)
+			noteInput:SetMaxLetters(200)
 			noteInput:SetBackdrop({
 				bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
 				edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -514,9 +530,7 @@ local function CreatePinContextMenu()
 			noteInput:SetScript("OnEscapePressed", function(self)
 				self:ClearFocus()
 			end)
-			noteInput:SetScript("OnEnterPressed", function(self)
-				self:ClearFocus()
-			end)
+			-- Multi-line: Enter inserts a newline; click away / menu action saves.
 
 			menuFrame.noteLabel = noteLabel
 			menuFrame.noteInput = noteInput
@@ -651,7 +665,9 @@ local function ShowPinContextMenu(pinID)
 
 	local pin = addon:FindPin(pinID)
 	if menuFrame.noteInput then
-		menuFrame.noteInput:SetText(pin and pin.note or "")
+		-- FavorWrit (and others) may store multi-line notes; load them as-is.
+		menuFrame.noteInput:SetText((pin and pin.note) or "")
+		menuFrame.noteInput:SetCursorPosition(0)
 		menuFrame.noteInput:HighlightText(0, 0)
 	end
 
@@ -688,6 +704,120 @@ local function GetTextureForPin(pin)
 	return PIN_TEXTURES[iconKey]
 end
 
+local function HasNativeUserWaypoints()
+	return C_Map and C_Map.SetUserWaypoint and C_Map.GetUserWaypoint and C_Map.ClearUserWaypoint and true or false
+end
+
+local function GetNativeWaypointCoords(point)
+	if not point then
+		return nil, nil, nil
+	end
+
+	local mapID = point.uiMapID
+	local position = point.position
+	if not mapID or not position then
+		return nil, nil, nil
+	end
+
+	local x, y
+	if position.GetXY then
+		x, y = position:GetXY()
+	else
+		x, y = position.x, position.y
+	end
+
+	if not x or not y then
+		return nil, nil, nil
+	end
+
+	return mapID, x, y
+end
+
+local function ClearNativeUserWaypoint()
+	if not HasNativeUserWaypoints() then
+		return
+	end
+
+	local wasSuppressed = suppressNativeWaypointConversion
+	suppressNativeWaypointConversion = true
+	if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+		C_SuperTrack.SetSuperTrackedUserWaypoint(false)
+	end
+	C_Map.ClearUserWaypoint()
+	suppressNativeWaypointConversion = wasSuppressed
+end
+
+local function ScheduleClearNativeUserWaypoint(delay)
+	clearNativeWaypointToken = clearNativeWaypointToken + 1
+	local token = clearNativeWaypointToken
+	C_Timer.After(delay or 0, function()
+		if token == clearNativeWaypointToken then
+			ClearNativeUserWaypoint()
+		end
+	end)
+end
+
+local function ShowMapAtPin(mapID, shouldPing)
+	if not mapID then
+		return
+	end
+
+	if C_Map.HasUserWaypoint and C_Map.HasUserWaypoint() and OpenMapToUserWaypoint then
+		OpenMapToUserWaypoint()
+		return
+	end
+
+	if OpenWorldMap then
+		OpenWorldMap(mapID)
+	elseif WorldMapFrame then
+		if ShowUIPanel then
+			ShowUIPanel(WorldMapFrame)
+		else
+			WorldMapFrame:Show()
+		end
+		if WorldMapFrame.SetMapID then
+			WorldMapFrame:SetMapID(mapID)
+		end
+	end
+
+	if shouldPing and EventRegistry and EventRegistry.TriggerEvent then
+		EventRegistry:TriggerEvent("MapCanvas.PingWaypointLocation")
+	end
+end
+
+local function CreateNativeMapPoint(mapID, x, y)
+	if UiMapPoint and UiMapPoint.CreateFromCoordinates then
+		return UiMapPoint.CreateFromCoordinates(mapID, x, y)
+	end
+
+	return {
+		uiMapID = mapID,
+		position = CreateVector2D and CreateVector2D(x, y) or { x = x, y = y },
+	}
+end
+
+local function InsertChatLink(link)
+	if not link then
+		return false
+	end
+
+	if ChatEdit_InsertLink and ChatEdit_InsertLink(link) then
+		return true
+	end
+
+	local editBox = ChatEdit_ChooseBoxForSend and ChatEdit_ChooseBoxForSend() or (ChatFrame1EditBox)
+	if editBox then
+		if not editBox:IsShown() then
+			ChatFrame_OpenChat(link)
+		else
+			editBox:Insert(link)
+		end
+		return true
+	end
+
+	return false
+end
+
 local function ReleasePinFrame(frameStore, pinID, isMinimap)
 	local frame = frameStore[pinID]
 	if not frame then
@@ -705,31 +835,62 @@ local function ReleasePinFrame(frameStore, pinID, isMinimap)
 	frame:Hide()
 end
 
+local function ShowPinTooltip(frame)
+	local pin = addon:FindPin(frame.pinID)
+	local note = pin and NormalizePinNote(pin.note)
+
+	local scale = UIParent:GetEffectiveScale()
+	local cursorX, cursorY = GetCursorPosition()
+	cursorX = cursorX / scale
+	cursorY = cursorY / scale
+	GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	GameTooltip:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", cursorX, cursorY + PIN_TOOLTIP_CURSOR_OFFSET_Y)
+	GameTooltip:ClearLines()
+
+	if note then
+		for line in (note .. "\n"):gmatch("(.-)\n") do
+			if line ~= "" then
+				GameTooltip:AddLine(line, 1, 0.82, 0, true)
+			end
+		end
+		GameTooltip:AddLine(" ")
+	end
+
+	GameTooltip:AddLine(MAP_PIN_SHARING or "Map Pin Sharing", 1, 1, 1)
+
+	-- Forever's MAP_PIN_SHARING_TOOLTIP may already include green hint lines; keep
+	-- only the description before the first "<...>" action hint.
+	local sharingBody = MAP_PIN_SHARING_TOOLTIP
+		or "You can share this location with other players by inserting a link into chat."
+	sharingBody = sharingBody
+		:gsub("|c%x%x%x%x%x%x%x%x", "")
+		:gsub("|r", "")
+		:gsub("|n", "\n")
+	sharingBody = (sharingBody:match("^(.-)%s*<") or sharingBody):gsub("%s+$", "")
+	GameTooltip:AddLine(sharingBody, 1, 0.82, 0, true)
+	GameTooltip:AddLine(" ")
+
+	if MAP_PIN_REMOVE and tostring(MAP_PIN_REMOVE):find("Shift", 1, true) then
+		GameTooltip:AddLine(MAP_PIN_REMOVE, 0.12, 1, 0, true)
+	else
+		GameTooltip:AddLine(MAP_PIN_SHARE_HINT, 0.12, 1, 0)
+		GameTooltip:AddLine(MAP_PIN_REMOVE or MAP_PIN_REMOVE_HINT, 0.12, 1, 0)
+	end
+	GameTooltip:AddLine(MAP_PIN_CUSTOMIZE_HINT, 0.12, 1, 0)
+	GameTooltip:Show()
+end
+
 local function CreatePinFrame()
 	local frame = CreateFrame("Button", nil, UIParent)
 	frame:SetSize(PIN_SIZE, PIN_SIZE)
-	frame:RegisterForClicks("RightButtonUp")
+	frame:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
 	frame.texture = frame:CreateTexture(nil, "OVERLAY")
 	frame.texture:SetAllPoints()
 
 	frame:SetScript("OnEnter", function(self)
-		local pin = addon:FindPin(self.pinID)
-		local note = pin and NormalizePinNote(pin.note)
-		if not note then
-			return
-		end
-
-		local scale = UIParent:GetEffectiveScale()
-		local cursorX, cursorY = GetCursorPosition()
-		cursorX = cursorX / scale
-		cursorY = cursorY / scale
-		GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")
-		GameTooltip:ClearAllPoints()
-		GameTooltip:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", cursorX, cursorY + PIN_TOOLTIP_CURSOR_OFFSET_Y)
-
-		GameTooltip:AddLine(note)
-		GameTooltip:Show()
+		ShowPinTooltip(self)
 	end)
 
 	frame:SetScript("OnLeave", function()
@@ -737,6 +898,21 @@ local function CreatePinFrame()
 	end)
 
 	frame:SetScript("OnClick", function(self, button)
+		if button == "LeftButton" and IsControlKeyDown() then
+			suppressNativeWaypointConversion = true
+			clearNativeWaypointToken = clearNativeWaypointToken + 1
+			addon:RemovePin(self.pinID)
+			ClearNativeUserWaypoint()
+			suppressNativeWaypointConversion = false
+			GameTooltip:Hide()
+			return
+		end
+
+		if button == "LeftButton" and IsShiftKeyDown() then
+			addon:SharePin(self.pinID)
+			return
+		end
+
 		if button ~= "RightButton" then
 			return
 		end
@@ -815,6 +991,30 @@ function addon:FindPin(pinID)
 	return nil, nil, nil
 end
 
+function addon:FindPinNear(mapID, x, y, threshold)
+	threshold = threshold or PIN_CLICK_REMOVE_THRESHOLD
+	local pins = MapPinsDB.pins and MapPinsDB.pins[mapID]
+	if not pins then
+		return nil
+	end
+
+	local bestPin
+	local bestDistance
+
+	for _, pin in ipairs(pins) do
+		local dx = pin.x - x
+		local dy = pin.y - y
+		local distance = math.sqrt(dx * dx + dy * dy)
+		if distance <= threshold and (not bestDistance or distance < bestDistance) then
+			bestPin = pin
+			bestDistance = distance
+			bestPin.mapID = mapID
+		end
+	end
+
+	return bestPin
+end
+
 function addon:RemovePin(pinID)
 	if not pinID then
 		return
@@ -848,23 +1048,101 @@ function addon:SetPinNote(pinID, note)
 	pin.note = NormalizePinNote(note)
 end
 
-function addon:AddPin(mapID, x, y)
+-- Public API for other addons:
+--   MapPins.addon:PlacePin(mapID, x, y, { note = "...", icon = "blue" })
+-- x/y are 0-1. Returns the pin table, or nil.
+function addon:PlacePin(mapID, x, y, options)
+	if type(mapID) ~= "number" or type(x) ~= "number" or type(y) ~= "number" then
+		return nil
+	end
+	options = type(options) == "table" and options or nil
+	return self:AddPin(mapID, x, y, options)
+end
+
+function addon:AddPin(mapID, x, y, options)
+	options = type(options) == "table" and options or nil
+	x = RoundCoord(Clamp(x, 0, 1))
+	y = RoundCoord(Clamp(y, 0, 1))
+
+	local existing = self:FindPinNear(mapID, x, y)
+	if existing then
+		return existing
+	end
+
 	local pins = GetStoredPins(mapID)
 	local pin = {
 		id = AllocatePinID(),
-		x = RoundCoord(Clamp(x, 0, 1)),
-		y = RoundCoord(Clamp(y, 0, 1)),
-		icon = DEFAULT_PIN_ICON,
-		note = nil,
+		x = x,
+		y = y,
+		icon = NormalizePinIconKey(options and options.icon) or DEFAULT_PIN_ICON,
+		note = NormalizePinNote(options and options.note),
 		mapID = mapID,
 	}
 
 	table.insert(pins, pin)
 	self:RefreshAllPins()
+	return pin
+end
+
+function addon:SharePin(pinID)
+	local pin = self:FindPin(pinID)
+	if not pin then
+		return
+	end
+
+	if not HasNativeUserWaypoints() or not C_Map.GetUserWaypointHyperlink then
+		return
+	end
+
+	local mapPoint = CreateNativeMapPoint(pin.mapID, pin.x, pin.y)
+	if not mapPoint then
+		return
+	end
+
+	suppressNativeWaypointConversion = true
+	C_Map.SetUserWaypoint(mapPoint)
+	local link = C_Map.GetUserWaypointHyperlink()
+	ClearNativeUserWaypoint()
+	suppressNativeWaypointConversion = false
+
+	InsertChatLink(link)
+end
+
+function addon:ConvertNativeUserWaypoint()
+	if suppressNativeWaypointConversion or not HasNativeUserWaypoints() then
+		return
+	end
+
+	local point = C_Map.GetUserWaypoint()
+	local mapID, x, y = GetNativeWaypointCoords(point)
+	if not mapID or not x or not y then
+		return
+	end
+
+	-- Ctrl-clicking an existing pin removes it instead of stacking another.
+	if IsControlKeyDown() then
+		local existingPin = self:FindPinNear(mapID, x, y)
+		if existingPin then
+			self:RemovePin(existingPin.id)
+			ScheduleClearNativeUserWaypoint(0)
+			return
+		end
+	end
+
+	self:AddPin(mapID, x, y)
+	-- Keep the native waypoint until the next frame so Blizzard link/slash
+	-- handling can open the map and ping before we take ownership.
+	ScheduleClearNativeUserWaypoint(0)
 end
 
 function addon:HandleModifiedMapClick()
 	HidePinContextMenu()
+
+	-- Forever/retail: Blizzard sets the native waypoint first; USER_WAYPOINT_UPDATED
+	-- converts it into a MapPins pin. Skip our duplicate AddPin path.
+	if HasNativeUserWaypoints() then
+		return
+	end
 
 	if not WorldMapFrame or not WorldMapFrame:IsShown() then
 		return
@@ -882,6 +1160,12 @@ function addon:HandleModifiedMapClick()
 
 	local targetMapID, targetX, targetY = ResolveClickTargetMap(displayedMapID, cursorX, cursorY)
 	if not targetMapID or not targetX or not targetY then
+		return
+	end
+
+	local existingPin = self:FindPinNear(targetMapID, targetX, targetY)
+	if existingPin then
+		self:RemovePin(existingPin.id)
 		return
 	end
 
@@ -911,9 +1195,48 @@ function addon:InstallClickHandler()
 	self.clickHandlerInstalled = true
 end
 
+function addon:InstallNativeWaypointOverride()
+	if self.nativeWaypointOverrideInstalled or not HasNativeUserWaypoints() then
+		return
+	end
+
+	self:RegisterEvent("USER_WAYPOINT_UPDATED")
+	self:ConvertNativeUserWaypoint()
+
+	if type(SetItemRef) == "function" then
+		hooksecurefunc("SetItemRef", function(link)
+			if type(link) ~= "string" or link:sub(1, 8) ~= "worldmap" then
+				return
+			end
+
+			local waypoint = C_Map.GetUserWaypointFromHyperlink and C_Map.GetUserWaypointFromHyperlink(link)
+			local mapID = waypoint and waypoint.uiMapID
+			if not mapID then
+				mapID = select(1, GetNativeWaypointCoords(C_Map.GetUserWaypoint()))
+			end
+			if not mapID then
+				return
+			end
+
+			-- Leave the native pin long enough for the bounce ping, then clear it.
+			ScheduleClearNativeUserWaypoint(1.5)
+			ShowMapAtPin(mapID, true)
+		end)
+	end
+
+	if type(OpenMapToUserWaypoint) == "function" then
+		hooksecurefunc("OpenMapToUserWaypoint", function()
+			ScheduleClearNativeUserWaypoint(1.5)
+		end)
+	end
+
+	self.nativeWaypointOverrideInstalled = true
+end
+
 function addon:Initialize()
 	EnsureSavedVariables()
 	self:InstallClickHandler()
+	self:InstallNativeWaypointOverride()
 	if WorldMapFrame then
 		WorldMapFrame:HookScript("OnHide", HidePinContextMenu)
 	end
@@ -923,6 +1246,8 @@ end
 addon:SetScript("OnEvent", function(_, event)
 	if event == "PLAYER_LOGIN" then
 		addon:Initialize()
+	elseif event == "USER_WAYPOINT_UPDATED" then
+		addon:ConvertNativeUserWaypoint()
 	end
 end)
 
