@@ -25,35 +25,46 @@ local CONTEXT_SUBMENU_COLUMNS = 6
 local MINIMAP_SHOW_IN_PARENT_ZONE = true
 local MINIMAP_FLOAT_ON_EDGE = true
 local DEFAULT_PIN_ICON = "green"
+local COLOR_ICON_ATLAS = "PlayerPartyBlip"
+local COLOR_ICON_ATLAS_RAID = "PlayerRaidBlip"
 local MAP_PIN_SHARE_HINT = "<Shift click to share pin in chat>"
 local MAP_PIN_REMOVE_HINT = "<Ctrl click to remove pin>"
 local MAP_PIN_CUSTOMIZE_HINT = "<Right click to customize>"
 local ICON_DEFINITIONS = {
-	{ key = "green", text = "Green", basic = true },
-	{ key = "yellow", text = "Yellow", basic = true },
-	{ key = "red", text = "Red", basic = true },
-	{ key = "blue", text = "Blue", basic = true },
-	{ key = "pink", text = "Pink", basic = true },
-	{ key = "available", text = "Available" },
-	{ key = "complete", text = "Complete" },
-	{ key = "eventquest", text = "Event Quest" },
-	{ key = "eventquest_complete", text = "Event Quest Complete" },
-	{ key = "pvpquest", text = "PVP Quest" },
-	{ key = "pvpquest_complete", text = "PVP Quest Complete" },
-	{ key = "repeatable", text = "Repeatable" },
-	{ key = "repeatable_complete", text = "Repeatable Complete" },
-	{ key = "tooltip_available", text = "Tooltip Available" },
-	{ key = "tooltip_complete", text = "Tooltip Complete" },
-	{ key = "grave", text = "Grave" },
-	{ key = "loot", text = "Loot" },
-	{ key = "moonwell", text = "Moonwell" },
-	{ key = "object", text = "Object" },
-	{ key = "reagents", text = "Reagents" },
-	{ key = "slay", text = "Slay" },
-	{ key = "sod_rune", text = "Rune" },
-	{ key = "weaponmaster", text = "Weaponmaster" },
+	{ key = "green", text = "Green", basic = true, atlas = COLOR_ICON_ATLAS, color = { 0.1, 1, 0.2 } },
+	{ key = "yellow", text = "Yellow", basic = true, atlas = COLOR_ICON_ATLAS, color = { 1, 0.85, 0.1 } },
+	{ key = "red", text = "Red", basic = true, atlas = COLOR_ICON_ATLAS, color = { 1, 0.15, 0.15 } },
+	{ key = "blue", text = "Blue", basic = true, atlas = COLOR_ICON_ATLAS, color = { 0.25, 0.55, 1 } },
+	{ key = "pink", text = "Pink", basic = true, atlas = COLOR_ICON_ATLAS, color = { 1, 0.35, 0.7 } },
+	{ key = "green_raid", text = "Green2", atlas = COLOR_ICON_ATLAS_RAID, color = { 0.1, 1, 0.2 } },
+	{ key = "yellow_raid", text = "Yellow2", atlas = COLOR_ICON_ATLAS_RAID, color = { 1, 0.85, 0.1 } },
+	{ key = "red_raid", text = "Red2", atlas = COLOR_ICON_ATLAS_RAID, color = { 1, 0.15, 0.15 } },
+	{ key = "blue_raid", text = "Blue2", atlas = COLOR_ICON_ATLAS_RAID, color = { 0.25, 0.55, 1 } },
+	{ key = "pink_raid", text = "Pink2", atlas = COLOR_ICON_ATLAS_RAID, color = { 1, 0.35, 0.7 } },
+	{ key = "available", text = "Available", atlas = "QuestNormal" },
+	{ key = "complete", text = "Complete", atlas = "QuestTurnin" },
+	{ key = "repeatable", text = "Repeatable", atlas = "QuestDaily" },
+	{ key = "repeatable_complete", text = "Repeatable Complete", atlas = "QuestRepeatableTurnin" },
+	--{ key = "tooltip_available", text = "Tooltip Available", atlas = "SmallQuestBang" },
+	--{ key = "tooltip_complete", text = "Tooltip Complete", atlas = "QuestObjective" },
+	{ key = "grave", text = "Grave", atlas = "poi-graveyard-neutral" },
+	{ key = "loot", text = "Loot", atlas = "ParagonReputation_Bag" },
+	{ key = "moonwell", text = "Moonwell", texture = "Interface\\AddOns\\MapPins\\icons\\moonwell.png" },
+	{ key = "gear", text = "Gear", atlas = "mechagon-projects" },
+	{ key = "object", text = "Object", atlas = "Crosshair_MapPinCursor_48" },
+	{ key = "reagents", text = "Reagents", atlas = "Reagents" },
+	{ key = "slay", text = "Slay", atlas = "Crosshair_Attack_32" },
+	{ key = "pearl", text = "Pearl", atlas = "echoes-icon" },
+	{ key = "leyline", text = "Leyline", atlas = "MagePortalAlliance" },
+	{ key = "fish", text = "Fish", atlas = "Fishing-Hole" },
+	{ key = "halo", text = "Halo", atlas = "worldquest-questmarker-abilityhighlight" },
+	{ key = "pool", text = "Pool", atlas = "ChallengeMode-Runes-BackgroundBurst" },
+	{ key = "weaponmaster", text = "Weaponmaster", atlas = "ui-eventpoi-pvp-banner-2x" },
+	{ key = "skull", text = "Skull", atlas = "DungeonSkull" },
+	{ key = "x", text = "X", atlas = "Islands-MarkedArea" },
 }
-local PIN_TEXTURES = {}
+local ICON_BY_KEY = {}
+local ApplyIconTexture
 local MENU_FRAME_NAME = "MapPinsContextMenu"
 local AZEROTH_MAP_ID = 947
 
@@ -109,7 +120,7 @@ local function CreateIconMenuItem(iconDefinition)
 end
 
 for _, iconDefinition in ipairs(ICON_DEFINITIONS) do
-	PIN_TEXTURES[iconDefinition.key] = "Interface\\AddOns\\MapPins\\icons\\" .. iconDefinition.key .. ".png"
+	ICON_BY_KEY[iconDefinition.key] = iconDefinition
 
 	local menuItem = CreateIconMenuItem(iconDefinition)
 	if iconDefinition.basic then
@@ -130,6 +141,7 @@ end
 
 local LEGACY_PIN_ICON_KEYS = {
 	default = DEFAULT_PIN_ICON,
+	sod_rune = "rune",
 }
 
 local function Clamp(value, minValue, maxValue)
@@ -151,7 +163,8 @@ local function NormalizePinIconKey(iconKey)
 		iconKey = LEGACY_PIN_ICON_KEYS[iconKey]
 	end
 
-	if not PIN_TEXTURES[iconKey] then
+	local icon = ICON_BY_KEY[iconKey]
+	if not icon or not (icon.atlas or icon.texture) then
 		iconKey = DEFAULT_PIN_ICON
 	end
 
@@ -389,7 +402,7 @@ local function CreateContextMenuSubmenu(parent, frameTemplate)
 
 		button.icon = button:CreateTexture(nil, "ARTWORK")
 		button.icon:SetAllPoints()
-		button.icon:SetTexture(PIN_TEXTURES[item.icon])
+		ApplyIconTexture(button.icon, item.icon)
 
 		button:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -549,7 +562,7 @@ local function CreatePinContextMenu()
 				row.icon = row:CreateTexture(nil, "ARTWORK")
 				row.icon:SetSize(CONTEXT_MENU_ICON_SIZE, CONTEXT_MENU_ICON_SIZE)
 				row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
-				row.icon:SetTexture(PIN_TEXTURES[item.icon] or PIN_TEXTURES[DEFAULT_PIN_ICON])
+				ApplyIconTexture(row.icon, item.icon)
 			end
 
 			row.text = row:CreateFontString(nil, "ARTWORK", item.isTitle and "GameFontNormalSmall" or "GameFontHighlightSmall")
@@ -699,9 +712,23 @@ local function HidePinContextMenu()
 	end
 end
 
-local function GetTextureForPin(pin)
-	local iconKey = NormalizePinIconKey(pin and pin.icon or DEFAULT_PIN_ICON)
-	return PIN_TEXTURES[iconKey]
+function ApplyIconTexture(texture, iconKey)
+	iconKey = NormalizePinIconKey(iconKey)
+	local icon = ICON_BY_KEY[iconKey]
+	if icon.texture then
+		texture:SetTexture(icon.texture)
+		texture:SetTexCoord(0, 1, 0, 1)
+	else
+		texture:SetAtlas(icon.atlas)
+	end
+	if icon.color then
+		-- The glow atlas is blue. Desaturate first so the tint can shift it.
+		texture:SetDesaturated(true)
+		texture:SetVertexColor(icon.color[1], icon.color[2], icon.color[3])
+	else
+		texture:SetDesaturated(false)
+		texture:SetVertexColor(1, 1, 1)
+	end
 end
 
 local function HasNativeUserWaypoints()
@@ -939,14 +966,14 @@ end
 function addon:RefreshPinFrame(pin)
 	local worldFrame = AcquirePinFrame(worldPinFramesByID, pin)
 	worldFrame.pinID = pin.id
-	worldFrame.texture:SetTexture(GetTextureForPin(pin))
+	ApplyIconTexture(worldFrame.texture, pin.icon)
 	worldFrame:Show()
 	HBDPins:RemoveWorldMapIcon(AddonName, worldFrame)
 	HBDPins:AddWorldMapIconMap(AddonName, worldFrame, pin.mapID, pin.x, pin.y, HBD_PINS_WORLDMAP_SHOW_CONTINENT)
 
 	local minimapFrame = AcquirePinFrame(minimapPinFramesByID, pin)
 	minimapFrame.pinID = pin.id
-	minimapFrame.texture:SetTexture(GetTextureForPin(pin))
+	ApplyIconTexture(minimapFrame.texture, pin.icon)
 	minimapFrame:Show()
 	HBDPins:RemoveMinimapIcon(AddonName, minimapFrame)
 	HBDPins:AddMinimapIconMap(AddonName, minimapFrame, pin.mapID, pin.x, pin.y, MINIMAP_SHOW_IN_PARENT_ZONE, MINIMAP_FLOAT_ON_EDGE)

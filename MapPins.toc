@@ -4,7 +4,7 @@
 ## Version: 1.0.1
 ## Notes: Add pins to your map
 ## SavedVariables: MapPinsDB
-## IconTexture: Interface\AddOns\MapPins\icons\green.png
+## IconTexture: Interface\AddOns\MapPins\Logo.png
 ## X-Category: Map
 ## Category: Map
 
